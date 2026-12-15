@@ -339,12 +339,28 @@ class SceneHelper:
             proxy[c4d.REDSHIFT_PROXY_MATERIAL_MODE] = mode
         return proxy
 
-    def auto_proxy(self, node : c4d.BaseObject , filepath: str = None, remove_objects: bool = False):
-        if c4d.plugins.FindPlugin(ID_REDSHIFT, type=c4d.PLUGINTYPE_ANY) is not None:
-            try:
-                import redshift
-            except ImportError:
-                raise ImportError("Redshift module not found. Please make sure Redshift is installed and enabled.")
+    def auto_proxy(
+        self,
+        node: c4d.BaseObject,
+        filepath: str | None = None,
+        remove_objects: bool = False,
+    ) -> c4d.BaseObject | bool:
+        """Export a Redshift proxy and insert it beside the source object.
+
+        :param node: Object to export and replace with a proxy.
+        :param filepath: Destination path, or the document's ``_Proxy`` folder when omitted.
+        :param remove_objects: Remove the source object after inserting the proxy when True.
+        :return: The inserted proxy object, or False when exporter settings are unavailable.
+        :raises RuntimeError: If exporting fails or no new proxy object is created.
+        """
+        if c4d.plugins.FindPlugin(ID_REDSHIFT, type=c4d.PLUGINTYPE_ANY) is None:
+            raise RuntimeError("Redshift is not installed or enabled.")
+        try:
+            import redshift
+        except ImportError as error:
+            raise ImportError(
+                "Redshift module not found. Please make sure Redshift is installed and enabled."
+            ) from error
         if not isinstance(node,c4d.BaseObject):
             raise ValueError("must be a BaseObject.")
         
@@ -380,6 +396,12 @@ class SceneHelper:
         imexporter[c4d.REDSHIFT_PROXYEXPORT_AUTOPROXY_CREATE] = True
         imexporter[c4d.REDSHIFT_PROXYEXPORT_REMOVE_OBJECTS] = False
                 
+        existing_root_guids: set[int] = set()
+        existing_object = self.doc.GetFirstObject()
+        while existing_object is not None:
+            existing_root_guids.add(existing_object.GetGUID())
+            existing_object = existing_object.GetNext()
+
         # 对象实例
         ex_node: c4d.BaseObject = node.GetClone()
         mg = c4d.Matrix()
@@ -400,20 +422,54 @@ class SceneHelper:
             filepath = os.path.join(self.doc.GetDocumentPath(), "_Proxy", node.GetName())
         self.doc.SetSelection(ex_node)
 
-        c4d.documents.SaveDocument(self.doc, filepath, c4d.SAVEDOCUMENTFLAGS_DONTADDTORECENTLIST, redshift.Frsproxyexport) 
-        self.doc.AddUndo(c4d.UNDOTYPE_DELETEOBJ, ex_node)   
-        ex_node.Remove()
-        
-        # 程序对象
+        save_exception: Exception | None = None
+        save_succeeded = False
+        try:
+            save_succeeded = c4d.documents.SaveDocument(
+                self.doc,
+                filepath,
+                c4d.SAVEDOCUMENTFLAGS_DONTADDTORECENTLIST,
+                redshift.Frsproxyexport,
+            )
+        except Exception as error:
+            save_exception = error
+        finally:
+            self.doc.AddUndo(c4d.UNDOTYPE_DELETEOBJ, ex_node)
+            ex_node.Remove()
+
+        proxy_candidates: list[c4d.BaseObject] = []
         proxy = self.doc.GetFirstObject()
-        if not (isinstance(proxy, c4d.BaseObject) and
-                proxy.CheckType(1038649)):
-            raise TypeError("Can not find the proxy.")
+        while proxy is not None:
+            if (proxy.GetGUID() not in existing_root_guids
+                    and proxy.CheckType(ID_REDSHIFT_PROXY)):
+                proxy_candidates.append(proxy)
+            proxy = proxy.GetNext()
+        file_is_valid = False
+        if save_succeeded:
+            try:
+                file_is_valid = os.path.isfile(filepath) and os.path.getsize(filepath) > 0
+            except OSError:
+                file_is_valid = False
+        failure_message: str | None = None
+        if not save_succeeded:
+            failure_message = "Redshift proxy export failed."
+        elif not file_is_valid:
+            failure_message = "Redshift proxy export did not create a valid file."
+        elif len(proxy_candidates) != 1:
+            failure_message = "Could not identify the newly exported Redshift proxy."
+        if failure_message is not None:
+            for candidate in proxy_candidates:
+                self.doc.AddUndo(c4d.UNDOTYPE_DELETEOBJ, candidate)
+                candidate.Remove()
+            if save_exception is not None:
+                raise RuntimeError(failure_message) from save_exception
+            raise RuntimeError(failure_message)
+        proxy = proxy_candidates[0]
+
         self.doc.AddUndo(c4d.UNDOTYPE_CHANGE, proxy)    
         # 重置坐标
         proxy.SetMg(node.GetMg())
         proxy_clone: c4d.BaseObject  = proxy.GetClone()
-        self.doc.AddUndo(c4d.UNDOTYPE_DELETEOBJ, node)
         proxy.Remove()
         self.doc.InsertObject(proxy_clone, pred=node, checknames=True)
         self.doc.AddUndo(c4d.UNDOTYPE_NEWOBJ, proxy_clone)
@@ -424,7 +480,7 @@ class SceneHelper:
             self.doc.AddUndo(c4d.UNDOTYPE_DELETEOBJ, node)
             node.Remove()   
 
-        return proxy
+        return proxy_clone
 
     def get_bakeable_nodes(self, select_nodes:list[c4d.BaseObject]) -> list :
         nodes = []

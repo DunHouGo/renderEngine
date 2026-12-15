@@ -11,6 +11,7 @@
 
 ## Unreleased
 
+- 修复 Redshift 代理导出忽略保存失败并误操作场景已有代理的问题；现在验证导出文件和新建代理，只返回实际插入的代理对象。
 - Extend Corona ArrangeHelper with active widget inspection and preview/body visibility toggles for renderer-specific NodeFlow menus.
 - Fix Corona OpenNodeEditor to set the document active material before opening the editor.
 - Use Corona's actual node editor command ID (1040908) consistently when opening the Corona editor.
